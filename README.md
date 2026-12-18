@@ -36,7 +36,11 @@
 ### 配置是怎么生成的
 编译时先合并**源码仓库自带的发行版默认配置**，再让源码生成该机型的**默认配置**，然后把所选插件合并进去，最后逐项校验：机型不存在、或有插件没生效（依赖缺失 / 源码里没有这个包），任务会在**编译前**直接失败，并在构建记录里写明是哪几个，不会等几小时后才发现。
 
-**没有选机型（menuconfig 流程）时**不会跳过配置生成：会先把模板的 `CONFIG_TARGET_<m>=y`、`CONFIG_TARGET_<m>_<s>=y` 写进 `.config` 并跑一次 `defconfig`，让后续 menuconfig 从模板选的目标平台起步，而不是落到源码仓库的默认 target（例如 mediatek，那边默认包齐全，看着正常其实不是你要的平台）；不写 `DEVICE_*` 行，机型留给 menuconfig 里选。默认包仍要等选中机型后由 Kconfig 的 `select` 带出来，没有默认机型的 target（如某些 rtl9617c 分支）在 menuconfig 里选好机型前有些包会是未选中的，属于源码本身的行为。
+**没有选机型（menuconfig 流程）时**不会跳过配置生成：会先把模板的 `CONFIG_TARGET_<m>=y`、`CONFIG_TARGET_<m>_<s>=y` 写进 `.config` 并跑一次 `defconfig`，让后续 menuconfig 从模板选的目标平台起步，而不是落到源码仓库的默认 target（例如 mediatek，那边默认包齐全，看着正常其实不是你要的平台）。为了让 menuconfig 里默认包（`base-files`、`firewall4`、`busybox` 等）不是一片未选中：
+- 按 `tmp/.targetinfo` 的 `Default-Packages:` 把该 target 的默认包预选成 `=y`（源码补充明确关掉的包保持关闭）；
+- 删掉 `defconfig` 写出的 `# CONFIG_PACKAGE_x is not set`（源码补充明确关的保留）—— 这行在 Kconfig 里是显式用户值，留着会让之后在 menuconfig 里选中机型时 `select DEFAULT_*` 顶不过它，机型的 `DEVICE_PACKAGES` 也带不出来；非包的 `# CONFIG_... is not set` 保留；
+- 不写 `DEVICE_*` 行，机型留给 menuconfig 里选；选中后机型自己声明的包按 Kconfig 默认自动勾上。
+`include/target.mk` 里被注释掉的 `DEFAULT_PACKAGES.tweak`（例如 luci）本来就不属于默认包，仍需在模板里勾选或在 menuconfig 里手选。
 
 ### 源码自带的默认配置（configs/）
 有些分支（ponwrt、immortalwrt 衍生版等）会把「本发行版默认启用」的包放在源码的 `configs/` 里，官方构建是 `kconfig.pl + configs/<subtarget>.config configs/release.config`。这些包通常**不在** `target.mk` 的 `DEFAULT_PACKAGES` 里，只写机型再 defconfig 是拿不到的——ponwrt 的整条 PON 栈（`kmod-airoha-xpon`、`kmod-airoha-pon-frontend`、`kmod-airoha-en7572`、`airoha-pond`）就是这种情况，少了它固件能刷能开机，但光口永远起不来。

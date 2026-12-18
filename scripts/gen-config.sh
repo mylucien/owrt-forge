@@ -5,8 +5,10 @@
 #      官方构建用 scripts/kconfig.pl + 合并，这里不合并就会丢
 #   ① 再写目标平台和机型 → make defconfig → 得到该机型的默认配置，并确认机型真的生效
 #      没选机型（menuconfig 流程）时也先把 target / subtarget 两行写进 .config 再
-#      defconfig —— 否则会落到源码仓库的默认 target（如 mediatek），menuconfig 里
-#      看到的是别人那套默认包；DEVICE_ 行不写，机型留给 menuconfig 里选
+#      defconfig —— 否则会落到源码仓库的默认 target（如 mediatek）；
+#      这个分支还会按 tmp/.targetinfo 的 Default-Packages 预选 target 默认包，并在
+#      最后删掉 defconfig 生成的「# CONFIG_PACKAGE_x is not set」，否则用户在
+#      menuconfig 里选机型时 Kconfig 的 select DEFAULT_* 顶不过这些显式关闭值
 #   ①b 核对机型自己声明的 DEVICE_PACKAGES：驱动类没进 .config 就补成 =y，
 #      补不上直接失败（=m 的包不会装进固件，光看编译成功发现不了）
 #   ② 再追加所选插件 → make defconfig → 逐个确认插件真的生效
@@ -127,7 +129,36 @@ elif [ -n "$T" ]; then
     echo "::error::$(cat /tmp/config-error)"
     exit 1
   fi
-  echo "已生成 ${T}（未选择机型）的配置起点：默认包在 menuconfig 里选中机型后生效"
+  echo "已生成 ${T}（未选择机型）的配置起点：已按该 target 的默认包清单预选"
+
+  # 未选机型时 Kconfig 没有选中的 Target Profile，不会 select DEFAULT_*，firewall4 /
+  # base-files 这些默认包在 menuconfig 里全是未选中。按 tmp/.targetinfo 的
+  # Default-Packages 把默认包写进 .config 当起点；机型自己的 DEVICE_PACKAGES 仍留给
+  # menuconfig 里选中机型后由 Kconfig select 带出。源码补充明确关闭的保持关闭。
+  if [ -f tmp/.targetinfo ]; then
+    defpkgs=$(awk -v t="$m/$s" '
+      /^Target: / { inblk = ($2 == t); next }
+      inblk && /^Default-Packages:/ { sub(/^Default-Packages:[ \t]*/, ""); print; exit }
+    ' tmp/.targetinfo 2>/dev/null || true)
+    excluded=" "; added=""; n=0
+    for p in $defpkgs; do
+      case "$p" in -*) excluded="$excluded${p#-} " ;; esac
+    done
+    for p in $defpkgs; do
+      case "$p" in
+        -*) continue ;;
+        +*|~*) p="${p#?}" ;;
+      esac
+      case "$excluded" in *" $p "*) continue ;; esac
+      grep -qxF "seed $p" /tmp/cfg-off 2>/dev/null && continue
+      grep -qxF "CONFIG_PACKAGE_${p}=y" .config && continue
+      printf 'CONFIG_PACKAGE_%s=y\n' "$p" >> .config
+      n=$((n + 1)); added="$added $p"
+    done
+    if [ "$n" -gt 0 ]; then
+      note "未选择机型：按 target 默认包清单预选了 ${n} 个包：${added# }"
+    fi
+  fi
 fi
 
 if [ -n "$P" ] || [ -n "$T" ]; then
@@ -281,4 +312,30 @@ if [ -s /tmp/missing-packages ]; then
     cat /tmp/config-error
   fi
 fi
+
+# 未选机型（menuconfig 流程）：defconfig 会把每个未选中的包都写成
+# "# CONFIG_PACKAGE_x is not set"，这在 Kconfig 里是显式用户值；之后在 menuconfig 里
+# 选中机型时，profile 的 select DEFAULT_* 顶不过它，机型的 DEVICE_PACKAGES 和默认包
+# 都带不出来（表现就是防火墙、base-files 等一直是未选中）。删掉这些 defconfig 生成的
+# 包关闭行，让 menuconfig 按各包的 default 重新计算；源码补充明确关闭的保留，
+# 已经写进 .config 的 =y / =m 行保留。选了机型（P 非空）时 defconfig 已经按 profile
+# 算好，不删。
+if [ -z "$P" ] && [ -n "$T" ] && [ -f .config ]; then
+  awk -v off=/tmp/cfg-off '
+    BEGIN {
+      while ((getline l < off) > 0) {
+        split(l, a, " ")
+        if (a[1] == "seed" || a[1] == "user") keep[a[2]] = 1
+      }
+    }
+    /^# CONFIG_PACKAGE_[A-Za-z0-9_.+-]+ is not set$/ {
+      name = $2
+      sub(/^CONFIG_PACKAGE_/, "", name)
+      if (name in keep) print
+      next
+    }
+    { print }
+  ' .config > .config.menuconfig-tmp && mv .config.menuconfig-tmp .config
+fi
+
 exit 0
