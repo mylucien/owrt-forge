@@ -47,8 +47,21 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           sudo apt-get update -q
-          sudo apt-get install -y build-essential clang flex bison g++ gawk gettext git libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget jq curl zstd
+          sudo apt-get install -y build-essential clang lld llvm flex bison g++ gawk gettext git libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget jq curl zstd
           df -h /
+
+      - name: 准备 Rust 交叉编译目标（rtl9617c 等 PON 控制模块需要）
+        continue-on-error: true
+        run: |
+          if command -v rustup >/dev/null 2>&1; then
+            if rustup target list --installed 2>/dev/null | grep -qx aarch64-unknown-linux-musl; then
+              echo "Rust 目标 aarch64-unknown-linux-musl 已安装"
+            else
+              rustup target add aarch64-unknown-linux-musl || echo "::warning::rustup target add aarch64-unknown-linux-musl 失败，依赖 Rust 的模块可能编译失败"
+            fi
+          else
+            echo "::warning::宿主机没有 rustup，跳过 aarch64-unknown-linux-musl；依赖 Rust 的模块可能编译失败"
+          fi
 
       - name: 克隆主源码
         run: |

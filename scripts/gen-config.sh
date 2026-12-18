@@ -4,6 +4,9 @@
 #      这类文件里放的往往是发行版"额外补充"的包（例：ponwrt 的整条 PON 栈），
 #      官方构建用 scripts/kconfig.pl + 合并，这里不合并就会丢
 #   ① 再写目标平台和机型 → make defconfig → 得到该机型的默认配置，并确认机型真的生效
+#      没选机型（menuconfig 流程）时也先把 target / subtarget 两行写进 .config 再
+#      defconfig —— 否则会落到源码仓库的默认 target（如 mediatek），menuconfig 里
+#      看到的是别人那套默认包；DEVICE_ 行不写，机型留给 menuconfig 里选
 #   ①b 核对机型自己声明的 DEVICE_PACKAGES：驱动类没进 .config 就补成 =y，
 #      补不上直接失败（=m 的包不会装进固件，光看编译成功发现不了）
 #   ② 再追加所选插件 → make defconfig → 逐个确认插件真的生效
@@ -24,9 +27,12 @@ P=$(jq -r '.profile // ""' ../config.json)   # 例 cmcc_rax3000m、generic
 note() { printf '%s\n' "$*" >> /tmp/build-notes; printf '%s\n' "$*"; }
 
 # target/profile 会被写进 .config，必须严格校验，防止注入额外的配置行
-if [ -n "$P" ]; then
-  [[ "$P" =~ ^[A-Za-z0-9_.+-]+$ ]] || { echo "::error::profile 格式非法: $P"; exit 1; }
+if [ -n "$T" ]; then
   [[ "$T" =~ ^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*/[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$ ]] || { echo "::error::target 格式非法: $T"; exit 1; }
+fi
+if [ -n "$P" ]; then
+  [ -n "$T" ] || { echo "::error::选择了机型但没有 target"; exit 1; }
+  [[ "$P" =~ ^[A-Za-z0-9_.+-]+$ ]] || { echo "::error::profile 格式非法: $P"; exit 1; }
 fi
 
 m="${T%%/*}"; s="${T##*/}"
@@ -97,14 +103,34 @@ source "$SCRIPTS_DIR/device-packages.sh"
 if [ -n "$P" ]; then
   # 机型行写在最后：前面的 seed 里可能有同一个符号的相反取值，后写覆盖先写
   printf 'CONFIG_TARGET_%s=y\nCONFIG_TARGET_%s_%s=y\nCONFIG_TARGET_%s_%s_DEVICE_%s=y\n' "$m" "$m" "$s" "$m" "$s" "$P" >> .config
+elif [ -n "$T" ]; then
+  # 未选择机型（menuconfig 流程）：只把 target / subtarget 写对。不写 DEVICE_ 行，
+  # 机型留给 menuconfig 里选；这样后续 defconfig / menuconfig 从正确的平台起步，
+  # 不会落到源码仓库的默认 target（例如 mediatek，那边默认包齐全，容易误以为正常）。
+  printf 'CONFIG_TARGET_%s=y\nCONFIG_TARGET_%s_%s=y\n' "$m" "$m" "$s" >> .config
+fi
+
+if [ -n "$P" ] || [ -n "$T" ]; then
   make defconfig 2>&1 | tee -a /tmp/defconfig.log
+fi
+
+if [ -n "$P" ]; then
   if ! grep -q "^CONFIG_TARGET_${m}_${s}_DEVICE_${P}=y" .config; then
     echo "机型 ${P} 在 ${T} 里不存在或没有生效。请回到模板页重新选择机型（源码版本可能改过机型名）。" | tee /tmp/config-error
     echo "::error::$(cat /tmp/config-error)"
     exit 1
   fi
   echo "已生成 ${T} / ${P} 的默认配置"
+elif [ -n "$T" ]; then
+  if ! grep -q "^CONFIG_TARGET_${m}=y" .config || ! grep -q "^CONFIG_TARGET_${m}_${s}=y" .config; then
+    echo "目标 ${T} 在源码里不存在或没有生效（.config 里没有 CONFIG_TARGET_${m}=y / CONFIG_TARGET_${m}_${s}=y）。请检查模板里的目标平台/子目标，或源码版本是否改过名字。" | tee /tmp/config-error
+    echo "::error::$(cat /tmp/config-error)"
+    exit 1
+  fi
+  echo "已生成 ${T}（未选择机型）的配置起点：默认包在 menuconfig 里选中机型后生效"
+fi
 
+if [ -n "$P" ] || [ -n "$T" ]; then
   # 根文件系统分区大小：整盘镜像类目标（x86、armsr、rockchip、sunxi、bcm27xx）的默认值很小（x86 只有 104MB），
   # 装几个 luci 应用就会在生成 root.ext4 时报 "failed to allocate N blocks, out of space"，这里提到 1024MB。
   # 路由器常见的闪存固件（mediatek、ramips、ath79、qualcommax 等）用不到这个选项，不改。想要别的大小改 ROOTFS_MB（单位 MB）。
@@ -116,7 +142,9 @@ if [ -n "$P" ]; then
       echo "根文件系统分区 ${cur}MB → ${ROOTFS_MB}MB"
     fi ;;
   esac
+fi
 
+if [ -n "$P" ]; then
   # 机型自己声明的驱动必须都在 .config 里（理由见 device-packages.sh 的头注释）
   enforce_device_packages "$P" || exit 1
 fi

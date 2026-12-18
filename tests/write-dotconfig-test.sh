@@ -3,10 +3,13 @@
 # 检查「底稿 / 源码补充 / 模板」三个来源按级别合并后落进 openwrt/.config 的样子。
 # 不需要真的 OpenWrt 源码，也不联网。
 #
-# 三组用例：
+# 用例：
 #   A 单选写法（CONFIG_TARGET_<m>_<s>_DEVICE_<id>）
 #   B 多设备写法（MULTI_PROFILE + CONFIG_TARGET_DEVICE_<m>_<s>_DEVICE_<id>）
 #   C 底稿里只有 PER_DEVICE_ROOTFS（名字里有 _DEVICE_，不能被当成机型）
+#   D 底稿明确关闭机型声明的驱动（T0）
+#   E 源码补充关闭机型声明的应用（发行版默认，不是用户选择）
+#   F 不固定底稿、未选机型（menuconfig 流程）：仍要调用 gen-config 写 target/subtarget
 #
 # 用法：bash tests/write-dotconfig-test.sh   （仓库里）
 #       bash dist/push/test/write-dotconfig-test.sh   （本地开发目录）
@@ -49,8 +52,12 @@ cat > "$W/bin/jq" <<SH
 exec python3 "$HERE/lib/fake-jq.py" "\$@"
 SH
 
-# ---- 假 make：defconfig 什么也不做（合并结果已经写在 .config 里）----
-printf '#!/usr/bin/env bash\nexit 0\n' > "$W/bin/make"
+# ---- 假 make：defconfig 什么也不做（合并结果已经写在 .config 里）；MAKE_CALLS 记录调用 ----
+cat > "$W/bin/make" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${MAKE_CALLS:-}" ]; then echo "$*" >> "$MAKE_CALLS"; fi
+exit 0
+SH
 chmod +x "$W/bin/jq" "$W/bin/make" 2>/dev/null || true
 
 # ---- 源码补充：发行版默认配置（带 MULTI_PROFILE 与别的设备，模拟 ponwrt）----
@@ -218,6 +225,32 @@ C="$W/E.config"; L="$W/E.log"
 has    "[E] 源码补充关的应用保持关闭" '# CONFIG_PACKAGE_luci-app-argon is not set' "$C"
 inlog  "[E] 说明是发行版默认"          '机型声明的应用在源码补充里是 is not set'    "$L"
 notinlog "[E] 没说成「底稿明确关闭」"  '应用在底稿里被明确关闭'                    "$L"
+
+# ===========================================================================
+# F. 不固定底稿 + 未选机型（menuconfig 流程）：write-dotconfig 要调 gen-config，
+#    把 target/subtarget 写进 .config 并 defconfig；不写 DEVICE_ 行（机型留给 menuconfig）
+#    以前这里的条件是 NPKG>0 || P，P 为空且没插件时直接跳过，.config 空着，
+#    defconfig / menuconfig 会落到仓库默认 target。
+# ===========================================================================
+python3 - "$W/app/config.json" <<'PY'
+import json, sys
+json.dump({"target": "airoha/an7581", "profile": "", "packages": []},
+          open(sys.argv[1], 'w', encoding='utf-8'))
+PY
+rm -f "$W/app/openwrt/.config" /tmp/build-notes /tmp/config-error "$W/make-calls"
+( cd "$W/app" && HAS_DOTCONFIG=false SCRIPTS_DIR="$SCRIPTS" PATH="$W/bin:$PATH" \
+    MAKE_CALLS="$W/make-calls" bash "$SCRIPTS/write-dotconfig.sh" > "$W/F.log" 2>&1 )
+rcF=$?
+if [ "$rcF" -eq 0 ]; then ok "[F] 脚本正常结束（rc=0）"; else
+  bad "[F] 退出码 $rcF"; sed -n '1,20p' "$W/F.log"; fi
+cp "$W/app/openwrt/.config" "$W/F.config" 2>/dev/null || : > "$W/F.config"
+C="$W/F.config"; L="$W/F.log"
+has   "[F] 未选机型也写 target 行"     'CONFIG_TARGET_airoha=y'                 "$C"
+has   "[F] 未选机型也写 subtarget 行"  'CONFIG_TARGET_airoha_an7581=y'          "$C"
+hasnt "[F] 未选机型不写 DEVICE_ 行"    'DEVICE_'                                "$C"
+hasnt "[F] 源码补充的 MULTI_PROFILE 被剥掉" 'CONFIG_TARGET_MULTI_PROFILE=y'     "$C"
+inlog "[F] 说明是 menuconfig 流程"     '未选择机型（menuconfig 流程）'           "$L"
+if [ -s "$W/make-calls" ]; then ok "[F] 调用了 defconfig"; else bad "[F] 没调用 defconfig"; fi
 
 echo
 echo "write-dotconfig: $pass 通过, $fail 失败"

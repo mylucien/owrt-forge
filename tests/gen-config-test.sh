@@ -97,6 +97,33 @@ hasnt "-变体里的包被当成要装的"        'CONFIG_PACKAGE_kmod-dropped=y
 inlog "说明里点出补了哪些包"            '声明、配置里却没有的包'
 inlog "说明里点出应用是发行版默认关的"  '机型声明的应用在源码补充里是 is not set'
 
+# ---- 未选择机型（menuconfig 流程）：必须把 target/subtarget 写进 .config 并 defconfig ----
+# 否则 defconfig 会落到源码仓库默认 target（如 mediatek），menuconfig 里看到的是别人的默认包。
+# 不写 DEVICE_ 行：机型留给 menuconfig 里选。
+cat > "$W/bin/make" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${MAKE_CALLS:-}" ]; then echo "$*" >> "$MAKE_CALLS"; fi
+exit 0
+SH
+chmod +x "$W/bin/make"
+rm -f "$W/make-calls"
+: > "$W/app/openwrt/.config"
+python3 - "$W/app/config.json" <<'PY'
+import json, sys
+json.dump({"target": "airoha/an7581", "profile": "", "packages": []},
+          open(sys.argv[1], 'w', encoding='utf-8'))
+PY
+( cd "$W/app" && SCRIPTS_DIR="$SCRIPTS" PATH="$W/bin:$PATH" MAKE_CALLS="$W/make-calls" \
+    bash "$SCRIPTS/gen-config.sh" > "$W/app/log" 2>&1 )
+rc=$?
+if [ "$rc" -eq 0 ]; then ok "未选机型时脚本正常结束（rc=0）"; else
+  bad "未选机型时退出码 $rc"; sed -n '1,25p' "$W/app/log"; fi
+has   "未选机型也写 target 行"      'CONFIG_TARGET_airoha=y'
+has   "未选机型也写 subtarget 行"   'CONFIG_TARGET_airoha_an7581=y'
+hasnt "未选机型不写 DEVICE_ 行"     'DEVICE_'
+inlog "说明里点出未选择机型"         '未选择机型'
+if [ -s "$W/make-calls" ]; then ok "未选机型也跑了 defconfig"; else bad "未选机型没跑 defconfig"; fi
+
 echo
 echo "gen-config: $pass 通过, $fail 失败"
 [ "$fail" -eq 0 ]

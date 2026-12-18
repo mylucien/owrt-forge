@@ -7,7 +7,7 @@
    **不用再手动建表**：首次请求会自动建表并迁移新增列。
    **注意**：`worker/index.js` 是单文件 Worker，只推到 GitHub 不会自动上线——改过它（页面文案、缓存保留规则、接口）都要重新粘贴部署一次。本地改前端后先用 `python3 tools/build_worker.py` 生成 `dist/worker-index.js`，推到仓库的 `worker/index.js`，再部署。
    **怎么确认线上是哪一版**：部署完打开 `https://<你的域名>/api/health`，返回里的 `worker_version` 要和 `worker/index.js` 顶部的 `WORKER_VERSION` 一致，`features` 里能看到线上到底有没有 `cache_per_target_prune`（按机型清理缓存）、`config_merge_by_level`、`cache_keep_6` 这些行为开关。对不上就是没部署，别去别处找原因。
-2. 把 `.github/workflows/build-openwrt.yml` 和 `scripts/` 放进你的 public 编译仓库。
+2. 把 `.github/workflows/build-openwrt.yml` 和 `scripts/` 放进你的 public 编译仓库。workflow 的 apt 依赖已包含 `clang`/`lld`/`llvm`，并在编译前补装 Rust 的 `aarch64-unknown-linux-musl` 目标（`rtl9617c` 等带 PON 控制 Rust 模块的源码需要；装不上只告警不中断）。
 3. 仓库 Secrets：`REPORT_TOKEN`（部署向导生成）；仅在需要 menuconfig 时才需要 `TTYD_USER`、`TTYD_PASS`；私有插件仓库用 `SSH_PRIVATE_KEY` 或 `PLUGIN_GIT_TOKEN`（二选一，见下）。
 
 ## 使用
@@ -35,6 +35,8 @@
 
 ### 配置是怎么生成的
 编译时先合并**源码仓库自带的发行版默认配置**，再让源码生成该机型的**默认配置**，然后把所选插件合并进去，最后逐项校验：机型不存在、或有插件没生效（依赖缺失 / 源码里没有这个包），任务会在**编译前**直接失败，并在构建记录里写明是哪几个，不会等几小时后才发现。
+
+**没有选机型（menuconfig 流程）时**不会跳过配置生成：会先把模板的 `CONFIG_TARGET_<m>=y`、`CONFIG_TARGET_<m>_<s>=y` 写进 `.config` 并跑一次 `defconfig`，让后续 menuconfig 从模板选的目标平台起步，而不是落到源码仓库的默认 target（例如 mediatek，那边默认包齐全，看着正常其实不是你要的平台）；不写 `DEVICE_*` 行，机型留给 menuconfig 里选。默认包仍要等选中机型后由 Kconfig 的 `select` 带出来，没有默认机型的 target（如某些 rtl9617c 分支）在 menuconfig 里选好机型前有些包会是未选中的，属于源码本身的行为。
 
 ### 源码自带的默认配置（configs/）
 有些分支（ponwrt、immortalwrt 衍生版等）会把「本发行版默认启用」的包放在源码的 `configs/` 里，官方构建是 `kconfig.pl + configs/<subtarget>.config configs/release.config`。这些包通常**不在** `target.mk` 的 `DEFAULT_PACKAGES` 里，只写机型再 defconfig 是拿不到的——ponwrt 的整条 PON 栈（`kmod-airoha-xpon`、`kmod-airoha-pon-frontend`、`kmod-airoha-en7572`、`airoha-pond`）就是这种情况，少了它固件能刷能开机，但光口永远起不来。

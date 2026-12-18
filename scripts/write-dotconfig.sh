@@ -200,7 +200,11 @@ if [ "$HAS_DOTCONFIG" = "true" ]; then
       echo "::warning::源码默认启用但没进固件的包 ${LOSTN} 个：${SHOWN}${MORE}"
     fi
   fi
-elif [ "$NPKG" -gt 0 ] || [ -n "$P" ]; then
-  note "配置来源：按模板的机型和 ${NPKG} 个插件清单生成"
+elif [ "$NPKG" -gt 0 ] || [ -n "$P" ] || [ -n "$T" ]; then
+  if [ -n "$P" ]; then
+    note "配置来源：按模板的机型 ${P} 和 ${NPKG} 个插件清单生成"
+  else
+    note "配置来源：未选择机型（menuconfig 流程），按目标 ${T} 生成配置起点"
+  fi
   bash "$SCRIPTS_DIR/gen-config.sh"
 fi
