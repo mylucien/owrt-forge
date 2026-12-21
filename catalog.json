@@ -1,10 +1,10 @@
 {
  "schema": 1,
- "updated": "2026-11-16",
+ "updated": "2026-12-21",
  "upstream": {
   "repo": "https://github.com/immortalwrt/luci",
   "branch": "openwrt-24.10",
-  "commit": "cc142cd196d425d9f14f9c18f072913730b642ce"
+  "commit": "fc5bc1c208cbdc6c32a796abc4963a2bddc10ca9"
  },
  "categories": [
   {
